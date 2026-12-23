@@ -14,7 +14,9 @@ Grant the identity `Key Vault Secrets User` only on the required secrets or
 on a dedicated vault. Store the client ID, tenant ID, and vault name as
 GitHub environment variables under **Settings > Environments > report**.
 
-Replace `FULL_COMMIT_SHA` with a reviewed commit of this action.
+Copy the `uses:` line from a reviewed
+[Korrigan release](https://github.com/yoannchaudet/korrigan-action/releases)
+to replace the line with `FULL_COMMIT_SHA`.
 
 ```yaml
 on: workflow_dispatch
@@ -28,7 +30,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: yoannchaudet/korrigan-action@FULL_COMMIT_SHA
@@ -72,3 +74,26 @@ Keep untrusted pull request code in a separate job without OIDC permissions.
 
 Run `node --test` with Node.js 24. The tests use synthetic responses
 and don't contact GitHub or Azure.
+
+## Update Korrigan
+
+Pin the full commit SHA of an immutable release, not an untagged commit
+on `main`. To get update pull requests, add the `github-actions` entry from
+[Korrigan's Dependabot configuration](https://github.com/yoannchaudet/korrigan-action/blob/main/.github/dependabot.yml)
+to `.github/dependabot.yml` in the repository that uses Korrigan.
+Before merging, review the changes and check that the proposed SHA matches
+the release. The version comment alone doesn't enforce this.
+
+## Publish a release
+
+After you merge your changes into `main`, open **Actions > Test and release >
+Run workflow**. Select `main`, enter an unused version such as `v1.0.0`,
+and select **Run workflow**. Use a patch version for fixes, a minor version
+for compatible features, and a major version for breaking changes.
+
+The workflow tests the selected commit, publishes an immutable release,
+and verifies its attestation. The release notes include the pinned `uses:`
+line. Pushes and pull requests only run tests.
+
+If a release has a problem, warn users in the release notes and publish
+a fix under a new version. Don't move or reuse the tag.
