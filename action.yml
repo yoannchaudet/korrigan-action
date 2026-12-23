@@ -1,0 +1,18 @@
+name: Korrigan
+description: Load Azure Key Vault secrets into the environment of subsequent job steps using GitHub OIDC.
+inputs:
+  client-id:
+    description: Microsoft Entra application or managed identity client ID.
+    required: true
+  tenant-id:
+    description: Microsoft Entra tenant ID.
+    required: true
+  vault:
+    description: Azure Key Vault name, not a URL.
+    required: true
+  secrets:
+    description: Uppercase environment variable names, one per line. REPORT_CLIENT_ID reads report-client-id.
+    required: true
+runs:
+  using: node24
+  main: action.mjs
