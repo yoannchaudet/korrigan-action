@@ -19,7 +19,7 @@ function inputs(env) {
   const client = required('client-id');
   const tenant = required('tenant-id');
   const vault = required('vault');
-  const names = required('secrets').split('\n').map(line => line.trim()).filter(Boolean);
+  const lines = required('secrets').split('\n').map(line => line.trim()).filter(Boolean);
   if (!env.GITHUB_ENV) throw new ActionError('Missing GitHub environment file: GITHUB_ENV.');
   const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
   if (!uuid.test(client) || !uuid.test(tenant)) {
@@ -28,16 +28,21 @@ function inputs(env) {
   if (!/^[a-z][a-z0-9-]{1,22}[a-z0-9]$/i.test(vault) || vault.includes('--')) {
     throw new ActionError('Invalid Azure Key Vault name.');
   }
-  for (const name of names) {
+  const names = new Set();
+  const selections = lines.map(line => {
+    const [name, selector, ...extra] = line.split('=');
     if (!/^[A-Z][A-Z0-9_]{0,126}$/.test(name) ||
         /^(?:GITHUB_|RUNNER_|ACTIONS_|INPUT_|PATH$|BASH_ENV$|ENV$|NODE_OPTIONS$)/.test(name)) {
       throw new ActionError('Invalid or reserved environment variable name in secrets.');
     }
-  }
-  if (new Set(names).size !== names.length) {
-    throw new ActionError('Duplicate environment variable name in secrets.');
-  }
-  return { client, tenant, vault, names };
+    if (names.has(name)) throw new ActionError('Duplicate environment variable name in secrets.');
+    names.add(name);
+    if (selector === undefined) return { name, secret: name.toLowerCase().replaceAll('_', '-') };
+    const match = /^([a-zA-Z0-9-]{1,127})\.([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(selector);
+    if (!match || extra.length) throw new ActionError('Invalid secret selector. Use VARIABLE=secret.field.');
+    return { name, secret: match[1].toLowerCase(), field: match[2] };
+  });
+  return { client, tenant, vault, selections };
 }
 
 function oidcUrl(env) {
@@ -60,7 +65,7 @@ function retryAfterMs(headers) {
 }
 
 export async function run(env, request, write, wait = sleep) {
-  const { client, tenant, vault, names } = inputs(env);
+  const { client, tenant, vault, selections } = inputs(env);
 
   async function requestJson(label, url, options) {
     for (let retry = 0; ; retry++) {
@@ -98,15 +103,18 @@ export async function run(env, request, write, wait = sleep) {
     }
   }
 
-  async function readMasked(label, url, options, field) {
-    const data = await requestJson(label, url, options);
-    const value = data?.[field];
-    if (typeof value !== 'string' || !value.trim() || value.includes('\0')) {
+  async function mask(label, value) {
+    if (typeof value !== 'string' || !value.trim() || value.includes('\0') || !value.isWellFormed()) {
       throw new ActionError(`${label} returned a missing or invalid value.`);
     }
     const escaped = value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     await write(`::add-mask::${escaped}\n`);
     return value;
+  }
+
+  async function readMasked(label, url, options, field) {
+    const data = await requestJson(label, url, options);
+    return mask(label, data?.[field]);
   }
 
   const assertion = await readMasked('GitHub OIDC', oidcUrl(env), {
@@ -125,12 +133,31 @@ export async function run(env, request, write, wait = sleep) {
     }, 'access_token');
 
   const entries = [];
-  for (const name of names) {
-    const secret = name.toLowerCase().replaceAll('_', '-');
-    const value = await readMasked(`Key Vault read for ${name}`,
-      `https://${vault}.vault.azure.net/secrets/${secret}?api-version=7.4`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }, 'value');
+  const reads = new Map();
+  for (const { name, secret, field } of selections) {
+    const label = `Key Vault read for ${name}`;
+    if (!reads.has(secret)) {
+      const raw = await readMasked(label,
+        `https://${vault}.vault.azure.net/secrets/${secret}?api-version=7.4`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }, 'value');
+      reads.set(secret, { raw });
+    }
+    const read = reads.get(secret);
+    let value = read.raw;
+    if (field) {
+      if (!read.fields) {
+        try {
+          read.fields = JSON.parse(read.raw);
+        } catch {
+          throw new ActionError(`${label} expected a JSON object.`);
+        }
+        if (!read.fields || typeof read.fields !== 'object' || Array.isArray(read.fields)) {
+          throw new ActionError(`${label} expected a JSON object.`);
+        }
+      }
+      value = await mask(label, Object.hasOwn(read.fields, field) ? read.fields[field] : undefined);
+    }
     let delimiter = randomUUID();
     while (value.includes(delimiter)) delimiter = randomUUID();
     entries.push(`${name}<<${delimiter}${EOL}${value}${EOL}${delimiter}${EOL}`);

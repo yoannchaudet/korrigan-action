@@ -51,6 +51,35 @@ reads the latest version of `report-client-id`. Korrigan masks each value
 and appends the requested variables to `GITHUB_ENV` only after all reads
 succeed. It doesn't export authentication tokens or set action outputs.
 
+### Select fields from a JSON credential
+
+Use `VARIABLE=secret-name.field` to load one top-level string field.
+Pin a release that supports field selection. Version `v1.0.0` only accepts
+whole secrets.
+
+```yaml
+secrets: |
+  AWS_ACCESS_KEY_ID=r2-credentials.accessKeyId
+  AWS_SECRET_ACCESS_KEY=r2-credentials.secretAccessKey
+  REPORT_CLIENT_ID=report-client.clientId
+  REPORT_CLIENT_SECRET=report-client.clientSecret
+  REPORT_AUTHORIZATION
+```
+
+A bare `R2_CREDENTIALS` still loads the original `r2-credentials` string
+without parsing it. You can request it alongside either field. Each action
+invocation reads one version per secret and masks the raw value and each
+selected field before exporting any variables. Selecting a field doesn't
+restrict the identity's access to the rest of the secret.
+
+Destination variables must be unique. Secret names ignore case. Field
+names match case exactly and use `[A-Za-z_][A-Za-z0-9_]*`. Nested paths
+and array indexes aren't supported. Invalid selectors, malformed JSON,
+and missing, nonstring, blank, or NUL-containing fields fail the action
+without appending any variables to `GITHUB_ENV`.
+
+### Request timeouts and retries
+
 Each GitHub OIDC, Microsoft Entra, and Key Vault request has a 30-second
 timeout per attempt. Korrigan retries network failures, timeouts, and HTTP
 `408`, `429`, and `5xx` responses up to three times with exponential backoff

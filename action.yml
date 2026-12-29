@@ -11,7 +11,7 @@ inputs:
     description: Azure Key Vault name, not a URL.
     required: true
   secrets:
-    description: Uppercase environment variable names, one per line. REPORT_CLIENT_ID reads report-client-id.
+    description: One variable per line. REPORT_CLIENT_ID reads report-client-id. KEY_ID=r2-credentials.accessKeyId selects a JSON string field.
     required: true
 runs:
   using: node24

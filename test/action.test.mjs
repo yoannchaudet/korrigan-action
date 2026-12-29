@@ -98,12 +98,60 @@ test('masks and exports only the requested secrets, preserving multiline values'
   for (const call of f.calls) assert.equal(call.options.redirect, 'error');
 });
 
+test('selects and masks string fields from one read, preserving the original whole value', async t => {
+  const runner = job(t);
+  const raw = ' { "accessKeyId":"sample", "secretAccessKey":"  %\\r\\n::warning::line", "other":"private" } ';
+  const f = fixture(runner, oidc(), entra(), Response.json({ value: raw }), Response.json({ value: 'not JSON' }));
+  await f.execute({ INPUT_SECRETS: [
+    'AWS_ACCESS_KEY_ID=r2-credentials.accessKeyId', 'PLAIN', 'R2_CREDENTIALS',
+    'AWS_SECRET_ACCESS_KEY=R2-Credentials.secretAccessKey',
+  ].join('\n') });
+  assert.deepEqual(f.calls.slice(2).map(call => new URL(call.url).pathname), ['/secrets/r2-credentials', '/secrets/plain']);
+  assert.equal(f.calls[3].masks, 4);
+  assert.deepEqual(f.masks.slice(2), [
+    `::add-mask::${raw.replace('%', '%25')}\n`, '::add-mask::sample\n', '::add-mask::not JSON\n',
+    '::add-mask::  %25%0D%0A::warning::line\n',
+  ]);
+  const contents = readFileSync(runner.GITHUB_ENV, 'utf8');
+  const entries = [...contents.matchAll(/^(\w+)<<([-\w]+)\r?\n([\s\S]*?)\r?\n\2\r?$/gm)];
+  assert.deepEqual(entries.map(([, name, , value]) => [name, value]), [
+    ['AWS_ACCESS_KEY_ID', 'sample'], ['PLAIN', 'not JSON'], ['R2_CREDENTIALS', raw],
+    ['AWS_SECRET_ACCESS_KEY', '  %\r\n::warning::line'],
+  ]);
+  assert.deepEqual(f.notices, []);
+});
+
+test('a field-only mapping never exports the composite or its other fields', async t => {
+  const runner = job(t);
+  const raw = JSON.stringify({ clientId: 'selected', clientSecret: 'unselected' });
+  const f = fixture(runner, oidc(), entra(), Response.json({ value: raw }));
+  await f.execute({ INPUT_SECRETS: 'CLIENT_ID=service-token.clientId' });
+  assert.match(readFileSync(runner.GITHUB_ENV, 'utf8'), /^EXISTING=keep\r?\nCLIENT_ID<<([-\w]+)\r?\nselected\r?\n\1\r?\n$/);
+  assert.deepEqual(f.masks.slice(2), [`::add-mask::${raw}\n`, '::add-mask::selected\n']);
+  assert.deepEqual(f.notices, []);
+});
+
+test('field errors omit parser details and leave the entire environment unchanged', async t => {
+  const runner = job(t);
+  for (const value of ['private', 'null', '["private"]', '{"ClientId":"private"}',
+    ...[null, 0, false, {}, ['private'], ' ', 'private\0', '\ud800'].map(clientId => JSON.stringify({ clientId }))]) {
+    const f = fixture(runner, oidc(), entra(), Response.json({ value }));
+    await assert.rejects(f.execute({ INPUT_SECRETS: 'CLIENT\nID=client.clientId' }), {
+      message: /^Key Vault read for ID (expected a JSON object|returned a missing or invalid value)\.$/,
+    });
+    assert.deepEqual(f.notices, []);
+    assert.equal(readFileSync(runner.GITHUB_ENV, 'utf8'), `EXISTING=keep${EOL}`);
+  }
+});
+
 test('rejects unsafe inputs and missing runner settings before any request', async t => {
   const f = fixture(job(t));
   for (const [key, value] of [
     ['INPUT_CLIENT-ID', ''], ['INPUT_TENANT-ID', '../tenant'], ['INPUT_VAULT', 'other.invalid/path'],
     ['INPUT_SECRETS', ' \n'], ['INPUT_SECRETS', 'NAME=value'], ['INPUT_SECRETS', 'A\nA'],
     ['INPUT_SECRETS', 'GITHUB_ENV'], ['INPUT_SECRETS', 'NODE_OPTIONS'],
+    ...['A=a.b.c', 'A=a.', 'A=.key', 'A=a.0', 'A=a.key[0]', 'A=../a.key', 'A=a.*', 'A=a.key=',
+      'A\nA=b.c', 'GITHUB_ENV=a.b', 'NODE_OPTIONS=a.b', `A=${'a'.repeat(128)}.key`].map(line => ['INPUT_SECRETS', line]),
     ['GITHUB_ENV', ''], ['ACTIONS_ID_TOKEN_REQUEST_TOKEN', ''],
   ]) {
     await assert.rejects(f.execute({ [key]: value }), /Missing|Invalid|Duplicate|UUIDs|id-token: write/);
